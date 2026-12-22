@@ -180,6 +180,7 @@ uid:
 
 import os
 import copy
+import tempfile
 from ansible.module_utils.basic import AnsibleModule
 from ansible.module_utils.common.text.converters import to_native
 
@@ -320,19 +321,28 @@ def main():
         if not os.access(os.path.dirname(dest), os.W_OK):
             module.fail_json(msg="Destination %s is not writable" % (os.path.dirname(dest)), **result)
 
+    # Download to a temporary file in the destination directory, then atomically
+    # move it into place so an interrupted download never leaves a partial file at dest.
+    tmp_path = None
     try:
         r = session.get(search_results[0]["download_link"], follow_redirects=True, headers={"User-Agent": "product_download"})
         chunk_size = 8192
-        with open(dest, 'wb') as f:
+        tmp_fd, tmp_path = tempfile.mkstemp(prefix=".{0}.".format(file_name), suffix=".part", dir=os.path.dirname(dest))
+        with os.fdopen(tmp_fd, 'wb') as f:
             while True:
                 chunk = r.read(chunk_size)
                 if not chunk:
                     break
                 f.write(chunk)
 
+        module.atomic_move(tmp_path, dest)
+        tmp_path = None
         result['changed'] = True
     except Exception as err:
         module.fail_json(msg="Error Downloading %s: %s" % (search_results[0]['title'], to_native(err)))
+    finally:
+        if tmp_path is not None and os.path.exists(tmp_path):
+            os.remove(tmp_path)
 
     file_args = module.load_file_common_arguments(module.params)
     result['changed'] = module.set_fs_attributes_if_different(file_args, result['changed'])
